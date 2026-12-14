@@ -1,0 +1,44 @@
+sequenceDiagram
+    autonumber
+    actor U as Comprador
+    participant C as Checkout
+    participant D as PostgreSQL
+    participant B as Outbox / Broker
+    participant P as Pagamentos
+    participant X as PSP
+    participant T as Emissão
+    U->>C: Iniciar pagamento (chave idempotente)
+    C->>D: Validar reserva ativa + gravar comando de autorização
+    D-->>C: Commit
+    C-->>U: Pedido em processamento
+    D-->>B: Relay publica autorização
+    B-->>P: Entrega comando
+    P->>X: Autorizar, sem capturar
+    X-->>P: Autorização
+    P->>D: Transição condicional para CAPTURE_PENDING + outbox
+    alt Reserva expirada ou cancelada
+        D-->>P: Transição rejeitada
+        P->>X: Anular autorização
+    else Reserva válida
+        D-->>B: Relay publica captura após commit
+        B-->>P: Entrega comando de captura
+        P->>X: Capturar com chave idempotente
+        alt Timeout ou resultado incerto
+            Note over D,X: Cota permanece comprometida
+            P->>X: Reconciliar até resultado definitivo
+            X-->>P: Resultado confirmado
+        else Resultado conhecido
+            X-->>P: Resultado definitivo
+        end
+        alt Captura confirmada
+            P->>D: PAID + estoque vendido + OrderPaid (mesma transação)
+            D-->>B: Relay publica OrderPaid
+            B-->>T: Entrega evento (pode repetir)
+            T->>D: Registrar ingresso único por item
+            U->>C: Consultar pedido
+            C->>D: Ler ingresso confirmado
+            C-->>U: Ingresso disponível
+        else Falha definitiva, sem captura possível
+            P->>D: CANCELLED + devolver cota uma vez
+        end
+    end

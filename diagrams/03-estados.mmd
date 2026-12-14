@@ -1,0 +1,19 @@
+stateDiagram-v2
+    direction TB
+    state "RESERVED · cota comprometida" as RESERVED
+    state "CAPTURE_PENDING · cota protegida" as CAPTURE_PENDING
+    state "PAID · unidade vendida" as PAID
+    state "ISSUED · ingresso único" as ISSUED
+    state "EXPIRED · cota devolvida" as EXPIRED
+    state "CANCELLED · cota devolvida" as CANCELLED
+    [*] --> RESERVED: Admissão em ordem
+    RESERVED --> EXPIRED: TTL vencido
+    RESERVED --> CANCELLED: Cancelamento antes da captura
+    RESERVED --> CAPTURE_PENDING: Autorização válida + commit
+    CAPTURE_PENDING --> CAPTURE_PENDING: Timeout / reconciliar
+    CAPTURE_PENDING --> PAID: Captura confirmada
+    CAPTURE_PENDING --> CANCELLED: Falha definitiva sem captura
+    PAID --> ISSUED: Emissão idempotente
+    EXPIRED --> [*]
+    CANCELLED --> [*]
+    ISSUED --> [*]
