@@ -4,6 +4,21 @@
 
 ![Diagrama de arquitetura](arquitetura-ingressos.png)
 
+[Versão vetorial da arquitetura (SVG)](arquitetura-ingressos.svg)
+
+**Em uma frase:** a fila determina quem tem direito à próxima oportunidade de compra; o banco garante que essa oportunidade corresponde a estoque real; o pagamento e a emissão respeitam estados duráveis.
+
+### Guia visual
+
+| Visão | Pergunta respondida |
+|---|---|
+| Arquitetura geral (acima) | Quais componentes existem e como se conectam? |
+| [Fluxo de admissão](#fluxo-visual-de-admissão) | Quem recebe a próxima oportunidade de compra? |
+| [Máquina de estados](#máquina-de-estados) | Em que momento a unidade pode retornar ao estoque? |
+| [Sequência de pagamento](#sequência-visual-de-pagamento) | Como autorização, captura e emissão resistem a falhas? |
+
+As figuras estáticas complementares têm fontes Mermaid equivalentes, também disponíveis para edição e renderização nativa no GitHub.
+
 ## 1. Contexto e objetivos
 
 O desafio não é apenas atender muitos acessos: é transformar uma disputa simultânea por recursos escassos em um fluxo controlado, sem vender ingressos inexistentes nem privilegiar sistematicamente conexões mais rápidas. A proposta considera ingressos por categoria (sem assentos numerados), checkout web/mobile e um provedor externo de pagamentos. Trata-se de um desenho conceitual, não de um sistema implementado ou benchmark executado.
@@ -18,7 +33,7 @@ O desafio não é apenas atender muitos acessos: é transformar uma disputa simu
 
 ## 2. Arquitetura e responsabilidades
 
-A arquitetura separa o plano de admissão (tráfego volumoso e barato) do plano transacional (operações caras e críticas). Serviços de aplicação são stateless e podem escalar horizontalmente. Não é necessário implantar todos como microsserviços independentes no primeiro momento: pedidos, estoque e reservas podem começar como módulos de uma mesma aplicação transacional.
+A arquitetura separa o plano de admissão (tráfego volumoso e barato) do plano transacional (operações caras e críticas). A seta da sala de espera para o gateway representa o cliente apresentando o token após a reserva, não uma chamada direta que possa contornar a validação. Serviços de aplicação são stateless e podem escalar horizontalmente. Não é necessário implantar todos como microsserviços independentes no primeiro momento: pedidos, estoque e reservas podem começar como módulos de uma mesma aplicação transacional.
 
 | Componente | Responsabilidade |
 |---|---|
@@ -44,6 +59,61 @@ A arquitetura separa o plano de admissão (tráfego volumoso e barato) do plano 
 6. Se todas as unidades estão comprometidas em reservas, a fila aguarda devoluções; apenas quando todas estiverem definitivamente vendidas anuncia esgotamento. A política de reserva prévia exige categoria e elegibilidade conhecidas antes da admissão. A janela de pré-fila reduz diferenças de latência, mas não elimina dificuldades de acesso à internet ou o efeito da latência na fila posterior.
 
 **Trade-off:** reservar antes do checkout protege melhor a ordem, mas aumenta reservas ociosas. O controlador ajusta o ritmo, o tempo de reserva e a política de reentrada de forma transparente; uma entrada expirada não volta automaticamente ao topo.
+
+### Fluxo visual de admissão
+
+![Fluxo de admissão justa](diagrams/01-admissao.png)
+
+*A concessão de uma cota real acontece antes da liberação do checkout. Uma fila esgotada provisoriamente aguarda devoluções; uma categoria definitivamente vendida é encerrada.*
+
+[Versão SVG](diagrams/01-admissao.svg) · [Fonte Mermaid](diagrams/01-admissao.mmd)
+
+<details>
+<summary>Visualizar diagrama Mermaid nativo</summary>
+
+```mermaid
+flowchart TD
+    A([Comprador entra na sala de espera]) --> B{Já possui entrada?}
+    B -->|Sim| C[Recuperar posição original]
+    B -->|Não| D{Venda aberta?}
+    D -->|Não| E[Pré-fila: sorteio na abertura]
+    D -->|Sim| F[FIFO: entrar no final]
+    E --> G[Ordem durável por evento e categoria]
+    F --> G
+    C --> G
+    G --> H{Próxima entrada e<br/>capacidade de checkout?}
+    H -->|Não| W[Aguardar e consultar novamente]
+    H -->|Sim| I[Reserva atômica de uma cota<br/>PostgreSQL · na ordem da fila]
+    I --> J{Reserva confirmada?}
+    J -->|Sim| K[Emitir token vinculado à reserva]
+    K --> L([Checkout com cota protegida e TTL])
+    J -->|Não| M{Estoque definitivamente vendido?}
+    M -->|Não| W
+    M -->|Sim| N([Encerrar fila da categoria])
+    W -.-> H
+    classDef blue fill:#eaf2fc,stroke:#3973b7,color:#16334e;
+    classDef green fill:#e5f4ee,stroke:#27836e,color:#163c34;
+    classDef amber fill:#fff4df,stroke:#b38632,color:#614712;
+    classDef neutral fill:#f4f6f9,stroke:#869ab0,color:#26384b;
+    class A,B,C,D,E,F,G,H,K blue;
+    class I,J,L green;
+    class W,M,N amber;
+```
+
+</details>
+
+### Exemplo: a última unidade
+
+Dois compradores elegíveis (A e B) disputam a última unidade da mesma categoria. A tem posição 101 e B, 102. A conexão de B é mais rápida.
+
+| Momento | Comprador A | Comprador B | Inventário (disponível / comprometido / vendido)* |
+|---|---|---|---|
+| Antes da admissão | Posição 101 | Posição 102 | 1 / 0 / 0 |
+| Concessão em ordem | Cota protegida, recebe token | Aguarda | 0 / 1 / 0 |
+| B envia requisição primeiro | Reserva preservada | Sem token válido para comprar | 0 / 1 / 0 |
+| Captura de A confirmada | Compra concluída | Categoria esgotada | 0 / 0 / 1 |
+
+\* Contadores relativos à última unidade. Se A abandonar a reserva e não houver captura pendente, a unidade volta a disponível e B poderá ser admitido. Se a conexão de A cair, a sessão e a reserva podem ser recuperadas dentro do TTL; não há extensão ilimitada. A janela deve ser suficiente para o checkout real e divulgada ao comprador.
 
 ## 4. Consistência de estoque: a garantia central
 
@@ -87,17 +157,39 @@ O banco aplica `CHECK` para contadores não negativos e igualdade com a capacida
 
 ### Máquina de estados
 
+![Máquina de estados da reserva](diagrams/03-estados.png)
+
+*O TTL só devolve uma reserva ainda em RESERVED. CAPTURE_PENDING não expira automaticamente; exige resultado financeiro definitivo.*
+
+[Versão SVG](diagrams/03-estados.svg) · [Fonte Mermaid](diagrams/03-estados.mmd)
+
+<details>
+<summary>Visualizar diagrama Mermaid nativo</summary>
+
 ```mermaid
 stateDiagram-v2
-    [*] --> RESERVED: Cota comprometida
+    direction TB
+    state "RESERVED · cota comprometida" as RESERVED
+    state "CAPTURE_PENDING · cota protegida" as CAPTURE_PENDING
+    state "PAID · unidade vendida" as PAID
+    state "ISSUED · ingresso único" as ISSUED
+    state "EXPIRED · cota devolvida" as EXPIRED
+    state "CANCELLED · cota devolvida" as CANCELLED
+    [*] --> RESERVED: Admissão em ordem
     RESERVED --> EXPIRED: TTL vencido
-    RESERVED --> CANCELLED: Cliente cancela
-    RESERVED --> CAPTURE_PENDING: Autorização válida + transação
-    CAPTURE_PENDING --> PAID: Captura confirmada
+    RESERVED --> CANCELLED: Cancelamento antes da captura
+    RESERVED --> CAPTURE_PENDING: Autorização válida + commit
     CAPTURE_PENDING --> CAPTURE_PENDING: Timeout / reconciliar
-    CAPTURE_PENDING --> CANCELLED: Falha definitiva / autorização anulada
+    CAPTURE_PENDING --> PAID: Captura confirmada
+    CAPTURE_PENDING --> CANCELLED: Falha definitiva sem captura
     PAID --> ISSUED: Emissão idempotente
+    EXPIRED --> [*]
+    CANCELLED --> [*]
+    ISSUED --> [*]
 ```
+
+</details>
+
 
 - `RESERVED → EXPIRED/CANCELLED`: retorna a cota ao estoque exatamente uma vez.
 - `RESERVED → CAPTURE_PENDING`: só ocorre se a reserva ainda estiver ativa; mantém a cota comprometida e grava comando de captura no outbox.
@@ -113,6 +205,66 @@ stateDiagram-v2
 5. Uma vez confirmado o pagamento, `OrderPaid` é gravado atomicamente com o pedido. O relay publica no broker; se falhar, retenta. A entrega pode ocorrer mais de uma vez; o worker utiliza chave única `(order_id, item_number)` para emissão. A notificação só é disparada após registro do ingresso, com deduplicação quando suportada.
 
 **Não existe transação distribuída ACID com o PSP.** A consistência entre serviços é obtida por máquina de estados, outbox, chaves idempotentes e reconciliação. O contrato de idempotência do PSP deve ser verificado, inclusive prazo de retenção das chaves. Retentativas tardias exigem consulta antes de nova captura. Se a notificação falhar, o ingresso continua disponível na área do cliente.
+
+### Sequência visual de pagamento
+
+![Diagrama de sequência de pagamento e emissão](diagrams/02-pagamento.png)
+
+*O commit antecede cada comando de captura e o evento de pagamento confirmado. O ingresso nasce de um registro único, não da simples recepção de um webhook.*
+
+[Versão SVG](diagrams/02-pagamento.svg) · [Fonte Mermaid](diagrams/02-pagamento.mmd)
+
+<details>
+<summary>Visualizar diagrama Mermaid nativo</summary>
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Comprador
+    participant C as Checkout
+    participant D as PostgreSQL
+    participant B as Outbox / Broker
+    participant P as Pagamentos
+    participant X as PSP
+    participant T as Emissão
+    U->>C: Iniciar pagamento (chave idempotente)
+    C->>D: Validar reserva ativa + gravar comando de autorização
+    D-->>C: Commit
+    C-->>U: Pedido em processamento
+    D-->>B: Relay publica autorização
+    B-->>P: Entrega comando
+    P->>X: Autorizar, sem capturar
+    X-->>P: Autorização
+    P->>D: Transição condicional para CAPTURE_PENDING + outbox
+    alt Reserva expirada ou cancelada
+        D-->>P: Transição rejeitada
+        P->>X: Anular autorização
+    else Reserva válida
+        D-->>B: Relay publica captura após commit
+        B-->>P: Entrega comando de captura
+        P->>X: Capturar com chave idempotente
+        alt Timeout ou resultado incerto
+            Note over D,X: Cota permanece comprometida
+            P->>X: Reconciliar até resultado definitivo
+            X-->>P: Resultado confirmado
+        else Resultado conhecido
+            X-->>P: Resultado definitivo
+        end
+        alt Captura confirmada
+            P->>D: PAID + estoque vendido + OrderPaid (mesma transação)
+            D-->>B: Relay publica OrderPaid
+            B-->>T: Entrega evento (pode repetir)
+            T->>D: Registrar ingresso único por item
+            U->>C: Consultar pedido
+            C->>D: Ler ingresso confirmado
+            C-->>U: Ingresso disponível
+        else Falha definitiva, sem captura possível
+            P->>D: CANCELLED + devolver cota uma vez
+        end
+    end
+```
+
+</details>
 
 ## 6. Escala, capacidade e disponibilidade
 
