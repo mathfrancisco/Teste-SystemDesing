@@ -1,0 +1,26 @@
+flowchart TD
+    A([Comprador entra na sala de espera]) --> B{Já possui entrada?}
+    B -->|Sim| C[Recuperar posição original]
+    B -->|Não| D{Venda aberta?}
+    D -->|Não| E[Pré-fila: sorteio na abertura]
+    D -->|Sim| F[FIFO: entrar no final]
+    E --> G[Ordem durável por evento e categoria]
+    F --> G
+    C --> G
+    G --> H{Próxima entrada e<br/>capacidade de checkout?}
+    H -->|Não| W[Aguardar e consultar novamente]
+    H -->|Sim| I[Reserva atômica de uma cota<br/>PostgreSQL · na ordem da fila]
+    I --> J{Reserva confirmada?}
+    J -->|Sim| K[Emitir token vinculado à reserva]
+    K --> L([Checkout com cota protegida e TTL])
+    J -->|Não| M{Estoque definitivamente vendido?}
+    M -->|Não| W
+    M -->|Sim| N([Encerrar fila da categoria])
+    W -.-> H
+    classDef blue fill:#eaf2fc,stroke:#3973b7,color:#16334e;
+    classDef green fill:#e5f4ee,stroke:#27836e,color:#163c34;
+    classDef amber fill:#fff4df,stroke:#b38632,color:#614712;
+    classDef neutral fill:#f4f6f9,stroke:#869ab0,color:#26384b;
+    class A,B,C,D,E,F,G,H,K blue;
+    class I,J,L green;
+    class W,M,N amber;
